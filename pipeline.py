@@ -378,7 +378,9 @@ MONTH_REPLACEMENTS = {
     'Professional Certificate Course In Data Science July 2026': '2026 43 July',
     'Professional Certificate Course In Data Science August 2026': '2026 44 August',
     'Professional Certificate Course In Data Science September 2026': '2026 45 September',
-'Professional Certificate Course In Data Science October 2026': '2026 46 October',
+    'Professional Certificate Course In Data Science October 2026': '2026 46 October',
+    'Professional Certificate Course In Data Science November 2026': '2026 47 November',
+    'Professional Certificate Course In Data Science December 2026': '2026 48 December',
     'Newton Advantage - Data Analytics 2025': 'Advantage Aug 2025',
 }
 _MONTH_PATTERN = '|'.join(re.escape(k) for k in MONTH_REPLACEMENTS.keys())
@@ -388,6 +390,54 @@ def normalize_batch_names(series):
     def replace_month(match):
         return MONTH_REPLACEMENTS.get(match.group(0), match.group(0))
     return series.str.replace(_MONTH_PATTERN, replace_month, regex=True)
+
+
+# Exact course and component IDs verified against Metabase Contest Tracker.
+# The S/V suffix is a version, not the attempt number. A and B must never
+# be inferred from the month/AU name or GEM label.
+CONTEST_COMPONENTS = {
+    91769: (4257, 'DS SQL - August A 2026', 1, '2027-01-03'),
+    66179: (4257, 'DS SQL - August A 2026', 1, '2027-01-03'),
+    91770: (4240, 'DS SQL - August B 2026', 1, '2026-12-27'),
+    66180: (4240, 'DS SQL - August B 2026', 1, '2026-12-27'),
+    91773: (4342, 'DS SQL - September A 2026', 2, '2026-12-27'),
+    66183: (4342, 'DS SQL - September A 2026', 2, '2026-12-27'),
+    91641: (4343, 'DS SQL - September B 2026', 1, '2026-12-27'),
+    66040: (4343, 'DS SQL - September B 2026', 1, '2026-12-27'),
+    91771: (4396, 'DS Spreadsheets - December 2026 - A', 1, '2026-12-26'),
+    66181: (4396, 'DS Spreadsheets - December 2026 - A', 1, '2026-12-26'),
+}
+CONTEST_FIELDS = ['contest_course_id', 'contest_section', 'contest_attempt_number',
+                  'contest_scheduled_date']
+
+
+def merge_contest_components(left, right):
+    """Keep known different sittings separate even on the same AU/date/module.
+
+    Historical/unmapped components retain the existing join behavior. The
+    extra metadata is informational; AU Batch_strength remains an AU total,
+    and must not be used as a section denominator.
+    """
+    def prepare(frame):
+        frame = frame.copy()
+        ids = pd.to_numeric(frame['contest_id'], errors='coerce')
+        frame['_contest_key'] = ids.map(
+            lambda i: f'{CONTEST_COMPONENTS[i][0]}:{CONTEST_COMPONENTS[i][2]}'
+            if i in CONTEST_COMPONENTS else ''
+        )
+        return frame
+
+    merged = pd.merge(
+        prepare(left), prepare(right),
+        on=['user_id', 'student_name', 'admin_unit_name',
+            'contest_date', 'module_name', '_contest_key'], how='outer'
+    )
+    ids = pd.to_numeric(merged['contest_id_x'], errors='coerce')
+    other = pd.to_numeric(merged['contest_id_y'], errors='coerce')
+    metadata = [CONTEST_COMPONENTS.get(x) or CONTEST_COMPONENTS.get(y)
+                or (None, None, None, None) for x, y in zip(ids, other)]
+    extra = pd.DataFrame(metadata, columns=CONTEST_FIELDS, index=merged.index)
+    return pd.concat([merged.drop(columns=['_contest_key']), extra], axis=1)
 
 
 def calculate_total_score(row, has_09):
@@ -437,10 +487,10 @@ try:
     df2 = df2.rename(columns={'contest_title': 'contest_name'})
     au_raw = fetch_card(6289, 'card 6289')  # cached & reused by every section below
 
-    df5 = pd.merge(df2, df1, on=['user_id', 'student_name', 'admin_unit_name',
-                                  'contest_date', 'module_name'], how='outer')
+    df5 = merge_contest_components(df2, df1)
     df5 = df5[['user_id', 'student_name', 'admin_unit_name', 'contest_date', 'module_name',
-               'contest_name_x', 'contest_name_y', 'module_wise_score', 'per_module_marks']]
+               'contest_name_x', 'contest_name_y', 'module_wise_score', 'per_module_marks',
+               'contest_id_x', 'contest_id_y'] + CONTEST_FIELDS]
     df3 = df5.rename(columns={'module_wise_score': 'MCQ_score', 'per_module_marks': 'Coding_score'})
     df3['MCQ_score'] = pd.to_numeric(df3['MCQ_score'], errors='coerce').fillna(0)
     df3['Coding_score'] = pd.to_numeric(df3['Coding_score'], errors='coerce').fillna(0)
@@ -489,7 +539,9 @@ try:
 
     worksheet = sheet.worksheet("MC_Raw_2")
     worksheet.clear()
-    set_with_dataframe(worksheet, df3, include_index=False, include_column_header=True)
+    legacy = ['user_id', 'student_name', 'admin_unit_name', 'contest_date', 'module_name',
+              'contest_name_x', 'contest_name_y', 'MCQ_score', 'Coding_score', 'Total Score']
+    set_with_dataframe(worksheet, df3[legacy + ['contest_id_x', 'contest_id_y'] + CONTEST_FIELDS], include_index=False, include_column_header=True)
     print(f"✅ Wrote MC_Raw_2: {len(df3)} rows")
 
     # ── MID MODULE CLEARANCE ────────────────────────────────────────
@@ -521,10 +573,10 @@ try:
     df2 = pd.DataFrame(fetch_card(6397, 'card 6397'))
     df2 = df2.rename(columns={'contest_title': 'contest_name'})
 
-    df5 = pd.merge(df2, df1, on=['user_id', 'student_name', 'admin_unit_name',
-                                  'contest_date', 'module_name'], how='outer')
+    df5 = merge_contest_components(df2, df1)
     df5 = df5[['user_id', 'student_name', 'admin_unit_name', 'contest_date', 'module_name',
-               'contest_name_x', 'contest_name_y', 'module_wise_score', 'per_module_marks']]
+               'contest_name_x', 'contest_name_y', 'module_wise_score', 'per_module_marks',
+               'contest_id_x', 'contest_id_y'] + CONTEST_FIELDS]
     df3 = df5.rename(columns={'module_wise_score': 'MCQ_score', 'per_module_marks': 'Coding_score'})
     df3['MCQ_score'] = pd.to_numeric(df3['MCQ_score'], errors='coerce').fillna(0)
     df3['Coding_score'] = pd.to_numeric(df3['Coding_score'], errors='coerce').fillna(0)
@@ -573,7 +625,9 @@ try:
 
     worksheet = sheet.worksheet("Mid_MC_Raw")
     worksheet.clear()
-    set_with_dataframe(worksheet, df3, include_index=False, include_column_header=True)
+    legacy = ['user_id', 'student_name', 'admin_unit_name', 'contest_date', 'module_name',
+              'contest_name_x', 'contest_name_y', 'MCQ_score', 'Coding_score', 'Total Score']
+    set_with_dataframe(worksheet, df3[legacy + ['contest_id_x', 'contest_id_y'] + CONTEST_FIELDS], include_index=False, include_column_header=True)
     print(f"✅ Wrote Mid_MC_Raw: {len(df3)} rows")
 
     # ── CHEATING MODULE CONTEST ─────────────────────────────────────
@@ -585,11 +639,10 @@ try:
     df2 = pd.DataFrame(fetch_card(6391, 'card 6391'))  # cached — no re-fetch
     df2 = df2.rename(columns={'contest_title': 'contest_name'})
 
-    df5 = pd.merge(df2, df_41, on=['user_id', 'student_name', 'admin_unit_name',
-                                    'contest_date', 'module_name'], how='outer')
+    df5 = merge_contest_components(df2, df_41)
     df5 = df5[['user_id', 'student_name', 'admin_unit_name', 'contest_date', 'module_name',
                'contest_name_x', 'contest_name_y', 'module_wise_score', 'per_module_marks',
-               'contest_id_x', 'contest_id_y']]
+               'contest_id_x', 'contest_id_y'] + CONTEST_FIELDS]
     df3 = df5.rename(columns={'module_wise_score': 'MCQ_score', 'per_module_marks': 'Coding_score'})
     df3['Total Score'] = df3.apply(lambda r: calculate_total_score(r, has_09=True), axis=1)
 
@@ -619,7 +672,7 @@ try:
     df = df_2.rename(columns={'Total Score': 'net_module_marks', 'admin_unit_name': 'au_batch_name'})
     df = df[['user_id', 'student_name', 'au_batch_name', 'module_name', 'net_module_marks', 'Red_flags',
              'Link_MCQ', 'Link_coding', 'MCQ_score', 'Coding_score', 'contest_date',
-             'contest_name_x', 'contest_name_y', 'Marked_Cheating_Coding', 'Marked_Cheating_MCQ']]
+             'contest_name_x', 'contest_name_y', 'Marked_Cheating_Coding', 'Marked_Cheating_MCQ'] + CONTEST_FIELDS]
     df['net_module_marks'] = np.where(df['net_module_marks'] == 0, np.nan, df['net_module_marks'])
 
     df_au = pd.DataFrame(au_raw)  # cached — no re-fetch
@@ -677,11 +730,10 @@ try:
     df2 = pd.DataFrame(fetch_card(6397, 'card 6397'))  # cached — no re-fetch
     df2 = df2.rename(columns={'contest_title': 'contest_name'})
 
-    df5 = pd.merge(df2, df1, on=['user_id', 'student_name', 'admin_unit_name',
-                                  'contest_date', 'module_name'], how='outer')
+    df5 = merge_contest_components(df2, df1)
     df5 = df5[['user_id', 'student_name', 'admin_unit_name', 'contest_date', 'module_name',
                'contest_name_x', 'contest_name_y', 'module_wise_score', 'per_module_marks',
-               'contest_id_x', 'contest_id_y']]
+               'contest_id_x', 'contest_id_y'] + CONTEST_FIELDS]
     df3 = df5.rename(columns={'module_wise_score': 'MCQ_score', 'per_module_marks': 'Coding_score'})
     df3['Total Score'] = df3.apply(lambda r: calculate_total_score(r, has_09=True), axis=1)
 
@@ -711,7 +763,7 @@ try:
     df = df_2.rename(columns={'Total Score': 'net_module_marks', 'admin_unit_name': 'au_batch_name'})
     df = df[['user_id', 'student_name', 'au_batch_name', 'module_name', 'net_module_marks', 'Red_flags',
              'Link_MCQ', 'Link_coding', 'MCQ_score', 'Coding_score', 'contest_date',
-             'contest_name_x', 'contest_name_y', 'Marked_Cheating_Coding', 'Marked_Cheating_MCQ']]
+             'contest_name_x', 'contest_name_y', 'Marked_Cheating_Coding', 'Marked_Cheating_MCQ'] + CONTEST_FIELDS]
     df['net_module_marks'] = np.where(df['net_module_marks'] == 0, np.nan, df['net_module_marks'])
 
     df_au = pd.DataFrame(au_raw)  # cached — no re-fetch
