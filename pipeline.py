@@ -574,9 +574,19 @@ try:
     df2 = df2.rename(columns={'contest_title': 'contest_name'})
 
     df5 = merge_contest_components(df2, df1)
+    # Card 6397 exposes qs_attempted (coding); cards 6396/9717/9656
+    # expose marked_qs (MCQ). A zero score is not proof of an attempt.
+    # Fail before publishing this section if the expected schema changes.
+    for column in ('qs_attempted', 'marked_qs'):
+        if column not in df5.columns:
+            raise RuntimeError(f"Mid-module source is missing attempt field: {column}")
+    df5['isattempted'] = (
+        pd.to_numeric(df5['qs_attempted'], errors='coerce').fillna(0).gt(0)
+        | pd.to_numeric(df5['marked_qs'], errors='coerce').fillna(0).gt(0)
+    ).astype(int)
     df5 = df5[['user_id', 'student_name', 'admin_unit_name', 'contest_date', 'module_name',
                'contest_name_x', 'contest_name_y', 'module_wise_score', 'per_module_marks',
-               'contest_id_x', 'contest_id_y'] + CONTEST_FIELDS]
+               'contest_id_x', 'contest_id_y', 'qs_attempted', 'marked_qs', 'isattempted'] + CONTEST_FIELDS]
     df3 = df5.rename(columns={'module_wise_score': 'MCQ_score', 'per_module_marks': 'Coding_score'})
     df3['MCQ_score'] = pd.to_numeric(df3['MCQ_score'], errors='coerce').fillna(0)
     df3['Coding_score'] = pd.to_numeric(df3['Coding_score'], errors='coerce').fillna(0)
@@ -589,25 +599,33 @@ try:
     if not bad.empty:
         print("⚠️ Positive component scores but zero total. Module names:",
               bad['module_name'].value_counts().to_dict())
-    df3 = df3.sort_values(by='Total Score', ascending=False)
+    # Prefer real attempts, then the best score, even for a genuine zero.
+    df3 = df3.sort_values(by=['isattempted', 'Total Score'], ascending=[False, False])
 
     # Pick all score components from the SAME highest-scoring contest
     # record. Previous groupby(first, first, max) mixed components from
     # different attempts and could show a score that does not add up.
     # Keep the downstream one-row-per-user/module output schema unchanged.
     df4 = df3.drop_duplicates(
-        subset=['user_id', 'student_name', 'admin_unit_name', 'module_name'],
+        subset=['user_id', 'admin_unit_name', 'module_name'],
         keep='first'
     ).copy()
     df_mid = df4.rename(columns={'Total Score': 'net_module_marks', 'admin_unit_name': 'au_batch_name'})
     df_mid = df_mid[['user_id', 'student_name', 'au_batch_name', 'module_name',
-                      'net_module_marks', 'MCQ_score', 'Coding_score']]
-    # Preserve recorded zero scores; roster non-attempts remain missing after merge.
+                      'net_module_marks', 'MCQ_score', 'Coding_score', 'isattempted']]
+    df_mid = df_mid.copy()
+    # Keep non-attempted contest rows and their module names, but blank their
+    # scores. Real attempted zero stays numeric zero. This also keeps the
+    # existing Looker COUNT(net_module_marks) formula backward compatible.
+    df_mid.loc[df_mid['isattempted'].eq(0),
+               ['net_module_marks', 'MCQ_score', 'Coding_score']] = np.nan
 
     df_au = pd.DataFrame(au_raw)  # reused from cache — no re-fetch
     df_au = df_au[['user_id', 'label', 'au_batch_name', 'gem_label']]
     df_au = df_au[df_au['label'].isin(['Enrolled', 'DS Advantage', 'Advantage +'])]
+    df_au = df_au.drop_duplicates()
     screened_df = pd.merge(df_au, df_mid, on=['user_id', 'au_batch_name'], how='left')
+    screened_df['isattempted'] = screened_df['isattempted'].fillna(0).astype(int)
     df_au = df_au.rename(columns={'au_batch_name': 'admin_unit_name'})
     screened_df = screened_df.rename(columns={'au_batch_name': 'admin_unit_name'})
     df_au = df_au.groupby(['admin_unit_name', 'label', 'gem_label'], dropna=False)['user_id'] \
@@ -618,6 +636,22 @@ try:
     mid_module_clearance = pd.merge(df_au, screened_df, on=merge_cols, how='inner')
     mid_module_clearance['admin_unit_name'] = normalize_batch_names(mid_module_clearance['admin_unit_name'])
 
+    # Verify row-level consistency before writing the report feed.
+    if not mid_module_clearance['isattempted'].eq(
+        mid_module_clearance['net_module_marks'].notna().astype(int)
+    ).all():
+        raise RuntimeError("Mid Module Clearance attempt/score mismatch")
+    september_sql = mid_module_clearance[
+        mid_module_clearance['admin_unit_name'].eq('2026 45 September')
+        & mid_module_clearance['module_name'].eq('DS 04 SQL')
+    ]
+    if not september_sql.empty:
+        print("September SQL attempt validation:")
+        print(september_sql.groupby(['label', 'gem_label']).agg(
+            attempted=('isattempted', 'sum'), strength=('Batch_strength', 'max'),
+            learners=('user_id', 'nunique')
+        ).to_string())
+
     worksheet = sheet.worksheet("Mid Module Clearance")
     worksheet.clear()
     set_with_dataframe(worksheet, mid_module_clearance, include_index=False, include_column_header=True)
@@ -627,7 +661,7 @@ try:
     worksheet.clear()
     legacy = ['user_id', 'student_name', 'admin_unit_name', 'contest_date', 'module_name',
               'contest_name_x', 'contest_name_y', 'MCQ_score', 'Coding_score', 'Total Score']
-    set_with_dataframe(worksheet, df3[legacy + ['contest_id_x', 'contest_id_y'] + CONTEST_FIELDS], include_index=False, include_column_header=True)
+    set_with_dataframe(worksheet, df3[legacy + ['contest_id_x', 'contest_id_y'] + CONTEST_FIELDS + ['qs_attempted', 'marked_qs', 'isattempted']], include_index=False, include_column_header=True)
     print(f"✅ Wrote Mid_MC_Raw: {len(df3)} rows")
 
     # ── CHEATING MODULE CONTEST ─────────────────────────────────────
