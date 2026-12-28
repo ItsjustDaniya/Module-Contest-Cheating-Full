@@ -403,9 +403,13 @@ def calculate_total_score(row, has_09):
     coding_heavy = ['DS 02 Spreadsheets', 'DS 04 SQL', 'DS 05 Python', 'DS 06 EDA 1', 'DS 08 ML 1']
     if has_09:
         coding_heavy = coding_heavy + ['DS 09 ML 2']
-    if row['module_name'] in coding_heavy:
+    # Metabase sometimes returns module labels with trailing whitespace (e.g.
+    # "DS 09 ML 2 "). Without stripping it, genuine ML contest scores
+    # (including the 27-Dec-2026 Unsupervised contest) become zero.
+    module_name = str(row.get('module_name', '')).strip()
+    if module_name in coding_heavy:
         return mcq_score * 0.4 + coding_score * 0.6
-    elif row['module_name'] in ['DS 03 Power BI', 'DS 07 EDA 2']:
+    elif module_name in ['DS 03 Power BI', 'DS 07 EDA 2']:
         return mcq_score
     else:
         return 0
@@ -441,15 +445,28 @@ try:
     df3['MCQ_score'] = pd.to_numeric(df3['MCQ_score'], errors='coerce').fillna(0)
     df3['Coding_score'] = pd.to_numeric(df3['Coding_score'], errors='coerce').fillna(0)
     df3['Total Score'] = df3.apply(lambda r: calculate_total_score(r, has_09=True), axis=1)
+    # Diagnose stale/upstream source gaps instead of silently hiding rows.
+    bad = df3[
+        (df3['MCQ_score'].gt(0) | df3['Coding_score'].gt(0))
+        & df3['Total Score'].eq(0)
+    ]
+    if not bad.empty:
+        print("⚠️ Positive component scores but zero total. Module names:",
+              bad['module_name'].value_counts().to_dict())
     df3 = df3.sort_values(by='Total Score', ascending=False)
 
-    df4 = df3.groupby(['user_id', 'student_name', 'admin_unit_name', 'module_name']).agg({
-        'MCQ_score': 'first', 'Coding_score': 'first', 'Total Score': 'max'
-    }).reset_index()
+    # Pick all score components from the SAME highest-scoring contest
+    # record. Previous groupby(first, first, max) mixed components from
+    # different attempts and could show a score that does not add up.
+    # Keep the downstream one-row-per-user/module output schema unchanged.
+    df4 = df3.drop_duplicates(
+        subset=['user_id', 'student_name', 'admin_unit_name', 'module_name'],
+        keep='first'
+    ).copy()
     df_mc = df4.rename(columns={'Total Score': 'net_module_marks', 'admin_unit_name': 'au_batch_name'})
     df_mc = df_mc[['user_id', 'student_name', 'au_batch_name', 'module_name',
                     'net_module_marks', 'MCQ_score', 'Coding_score']]
-    df_mc['net_module_marks'] = np.where(df_mc['net_module_marks'] == 0, np.nan, df_mc['net_module_marks'])
+    # A recorded zero is a valid score; only a missing roster join is blank.
 
     df_au = pd.DataFrame(au_raw)
     df_au = df_au[['user_id', 'label', 'au_batch_name', 'gem_label']]
@@ -512,15 +529,28 @@ try:
     df3['MCQ_score'] = pd.to_numeric(df3['MCQ_score'], errors='coerce').fillna(0)
     df3['Coding_score'] = pd.to_numeric(df3['Coding_score'], errors='coerce').fillna(0)
     df3['Total Score'] = df3.apply(lambda r: calculate_total_score(r, has_09=True), axis=1)
+    # Diagnose stale/upstream source gaps instead of silently hiding rows.
+    bad = df3[
+        (df3['MCQ_score'].gt(0) | df3['Coding_score'].gt(0))
+        & df3['Total Score'].eq(0)
+    ]
+    if not bad.empty:
+        print("⚠️ Positive component scores but zero total. Module names:",
+              bad['module_name'].value_counts().to_dict())
     df3 = df3.sort_values(by='Total Score', ascending=False)
 
-    df4 = df3.groupby(['user_id', 'student_name', 'admin_unit_name', 'module_name']).agg({
-        'MCQ_score': 'first', 'Coding_score': 'first', 'Total Score': 'max'
-    }).reset_index()
+    # Pick all score components from the SAME highest-scoring contest
+    # record. Previous groupby(first, first, max) mixed components from
+    # different attempts and could show a score that does not add up.
+    # Keep the downstream one-row-per-user/module output schema unchanged.
+    df4 = df3.drop_duplicates(
+        subset=['user_id', 'student_name', 'admin_unit_name', 'module_name'],
+        keep='first'
+    ).copy()
     df_mid = df4.rename(columns={'Total Score': 'net_module_marks', 'admin_unit_name': 'au_batch_name'})
     df_mid = df_mid[['user_id', 'student_name', 'au_batch_name', 'module_name',
                       'net_module_marks', 'MCQ_score', 'Coding_score']]
-    df_mid['net_module_marks'] = np.where(df_mid['net_module_marks'] == 0, np.nan, df_mid['net_module_marks'])
+    # Preserve recorded zero scores; roster non-attempts remain missing after merge.
 
     df_au = pd.DataFrame(au_raw)  # reused from cache — no re-fetch
     df_au = df_au[['user_id', 'label', 'au_batch_name', 'gem_label']]
@@ -561,7 +591,7 @@ try:
                'contest_name_x', 'contest_name_y', 'module_wise_score', 'per_module_marks',
                'contest_id_x', 'contest_id_y']]
     df3 = df5.rename(columns={'module_wise_score': 'MCQ_score', 'per_module_marks': 'Coding_score'})
-    df3['Total Score'] = df3.apply(lambda r: calculate_total_score(r, has_09=False), axis=1)
+    df3['Total Score'] = df3.apply(lambda r: calculate_total_score(r, has_09=True), axis=1)
 
     df_3 = pd.DataFrame(fetch_card(2537, 'card 2537'))
     df_3 = df_3[['Total Red Flags', 'Assignment ID', 'Full screen exit count',
@@ -653,7 +683,7 @@ try:
                'contest_name_x', 'contest_name_y', 'module_wise_score', 'per_module_marks',
                'contest_id_x', 'contest_id_y']]
     df3 = df5.rename(columns={'module_wise_score': 'MCQ_score', 'per_module_marks': 'Coding_score'})
-    df3['Total Score'] = df3.apply(lambda r: calculate_total_score(r, has_09=False), axis=1)
+    df3['Total Score'] = df3.apply(lambda r: calculate_total_score(r, has_09=True), axis=1)
 
     df_3 = pd.DataFrame(fetch_card(2537, 'card 2537'))  # cached — no re-fetch
     df_3 = df_3[['Total Red Flags', 'Assignment ID', 'Full screen exit count',
