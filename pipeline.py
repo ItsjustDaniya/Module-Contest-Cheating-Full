@@ -591,7 +591,7 @@ try:
                'contest_name_x', 'contest_name_y', 'module_wise_score', 'per_module_marks',
                'contest_id_x', 'contest_id_y']]
     df3 = df5.rename(columns={'module_wise_score': 'MCQ_score', 'per_module_marks': 'Coding_score'})
-    df3['Total Score'] = df3.apply(lambda r: calculate_total_score(r, has_09=False), axis=1)
+    df3['Total Score'] = df3.apply(lambda r: calculate_total_score(r, has_09=True), axis=1)
 
     df_3 = pd.DataFrame(fetch_card(2537, 'card 2537'))
     df_3 = df_3[['Total Red Flags', 'Assignment ID', 'Full screen exit count',
@@ -683,7 +683,7 @@ try:
                'contest_name_x', 'contest_name_y', 'module_wise_score', 'per_module_marks',
                'contest_id_x', 'contest_id_y']]
     df3 = df5.rename(columns={'module_wise_score': 'MCQ_score', 'per_module_marks': 'Coding_score'})
-    df3['Total Score'] = df3.apply(lambda r: calculate_total_score(r, has_09=False), axis=1)
+    df3['Total Score'] = df3.apply(lambda r: calculate_total_score(r, has_09=True), axis=1)
 
     df_3 = pd.DataFrame(fetch_card(2537, 'card 2537'))  # cached — no re-fetch
     df_3 = df_3[['Total Red Flags', 'Assignment ID', 'Full screen exit count',
